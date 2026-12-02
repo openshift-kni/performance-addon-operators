@@ -1,4 +1,4 @@
-FROM registry.redhat.io/openshift4/ose-must-gather:v4.12@sha256:b8286a441e352c026e4b8803188dc4f3b51857e8ef60f332836e0bfd24c67a3e AS mgbuilder
+FROM registry.redhat.io/openshift4/ose-must-gather:v4.15.0@sha256:8897ae9c9d47ee36b0e2b0bf834433707fcfc4b113358f2adff02e42c13e28f0 AS mgbuilder
 
 WORKDIR /
 COPY . .
