@@ -1,33 +1,25 @@
-###### Help ###################################################################
+# Maintainer targets; see "Maintaining dependencies" in CONTRIBUTING.md.  Nothing here commits or pushes.
+.PHONY: deps deps-check deps-update deps-audit test vet
 
-.DEFAULT_GOAL = help
+# The weekly refresh: update everything, report what is left, run the gates; exits non-zero if any of them failed.
+deps:
+	scripts/deps.sh all
 
-.PHONY: help
+# Read-only report; exits non-zero if anything needs attention.
+deps-check:
+	scripts/deps.sh check
 
-help:  ## list Makefile targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
+# Set the go directive to the oldest supported Go minor (at the lowest patch the dependencies need), update all dependencies and GitHub Actions.
+deps-update:
+	scripts/deps.sh update
 
-###### Targets ################################################################
+# Exits non-zero unless everything that differs from BASE (default origin/master), committed or not, is nothing but dependency versions. Run it after committing the refresh.
+deps-audit:
+	scripts/deps.sh audit $(BASE)
 
-test: version download fmt vet ginkgo ## Runs all build, static analysis, and test steps
-
-download: ## Download dependencies
-	go mod download
-
-vet: ## Run static code analysis
+vet:
 	go vet ./...
 
-ginkgo: ## Run tests using Ginkgo
-	go run github.com/onsi/ginkgo/ginkgo -p -r --randomizeAllSpecs --failOnPending --randomizeSuites --race
-
-fmt: ## Checks that the code is formatted correcty
-	@@if [ -n "$$(gofmt -s -e -l -d .)" ]; then                   \
-		echo "gofmt check failed: run 'gofmt -s -e -l -w .'"; \
-		exit 1;                                               \
-	fi
-
-docker_test: ## Run tests in a container via docker-compose
-	docker-compose build test && docker-compose run --rm test make test
-
-version: ## Display the version of Go
-	@@go version
+test:
+	go run github.com/onsi/ginkgo/v2/ginkgo -r -p --race
+	go test ./...
