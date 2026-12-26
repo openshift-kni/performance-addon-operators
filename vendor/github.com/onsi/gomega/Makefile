@@ -1,33 +1,38 @@
-###### Help ###################################################################
+# Maintainer targets; see "Maintaining dependencies" in CONTRIBUTING.md.  Nothing here commits or pushes.
+.PHONY: deps deps-check deps-update deps-audit test test-race vet bin/ginkgo
 
-.DEFAULT_GOAL = help
+# The weekly refresh: update everything, report what is left, run the gates; exits non-zero if any of them failed.
+deps:
+	scripts/deps.sh all
 
-.PHONY: help
+# Read-only report; exits non-zero if anything needs attention.
+deps-check:
+	scripts/deps.sh check
 
-help:  ## list Makefile targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
+# Set the go directive to the oldest supported Go minor (at the lowest patch the dependencies need), update all dependencies and GitHub Actions.
+deps-update:
+	scripts/deps.sh update
 
-###### Targets ################################################################
+# Exits non-zero unless everything that differs from BASE (default origin/master), committed or not, is nothing but dependency versions. Run it after committing the refresh.
+deps-audit:
+	scripts/deps.sh audit $(BASE)
 
-test: version download fmt vet ginkgo ## Runs all build, static analysis, and test steps
-
-download: ## Download dependencies
-	go mod download
-
-vet: ## Run static code analysis
+vet:
 	go vet ./...
 
-ginkgo: ## Run tests using Ginkgo
-	go run github.com/onsi/ginkgo/ginkgo -p -r --randomizeAllSpecs --failOnPending --randomizeSuites --race
+# The suites run as the plans in .ginkgo/plans.jsonc, with the ginkgo CLI built from go.mod into bin/.
+# By default a plan is scaled to fit this machine's cores; `make test TEST_PROCS=8` sets the total instead,
+# and `GINKGO_FLAGS=--focus=Eventually` narrows the run.
+PLAN_SCALE = $(if $(TEST_PROCS),max-procs:$(TEST_PROCS),fit)
 
-fmt: ## Checks that the code is formatted correcty
-	@@if [ -n "$$(gofmt -s -e -l -d .)" ]; then                   \
-		echo "gofmt check failed: run 'gofmt -s -e -l -w .'"; \
-		exit 1;                                               \
-	fi
+# Always rebuilt (go caches it), so the CLI matches go.mod.
+bin/ginkgo:
+	go build -o bin/ginkgo github.com/onsi/ginkgo/v2/ginkgo
 
-docker_test: ## Run tests in a container via docker-compose
-	docker-compose build test && docker-compose run --rm test make test
+test: bin/ginkgo
+	bin/ginkgo -plan=test -plan-proc-scale=$(PLAN_SCALE) $(GINKGO_FLAGS)
+	go test ./...
 
-version: ## Display the version of Go
-	@@go version
+test-race: bin/ginkgo
+	bin/ginkgo -plan=race -plan-proc-scale=$(PLAN_SCALE) $(GINKGO_FLAGS)
+	go test ./...
