@@ -15,10 +15,10 @@ import (
 )
 
 type MatchXMLMatcher struct {
-	XMLToMatch interface{}
+	XMLToMatch any
 }
 
-func (matcher *MatchXMLMatcher) Match(actual interface{}) (success bool, err error) {
+func (matcher *MatchXMLMatcher) Match(actual any) (success bool, err error) {
 	actualString, expectedString, err := matcher.formattedPrint(actual)
 	if err != nil {
 		return false, err
@@ -37,31 +37,33 @@ func (matcher *MatchXMLMatcher) Match(actual interface{}) (success bool, err err
 	return reflect.DeepEqual(aval, eval), nil
 }
 
-func (matcher *MatchXMLMatcher) FailureMessage(actual interface{}) (message string) {
+func (matcher *MatchXMLMatcher) FailureMessage(actual any) (message string) {
 	actualString, expectedString, _ := matcher.formattedPrint(actual)
 	return fmt.Sprintf("Expected\n%s\nto match XML of\n%s", actualString, expectedString)
 }
 
-func (matcher *MatchXMLMatcher) NegatedFailureMessage(actual interface{}) (message string) {
+func (matcher *MatchXMLMatcher) NegatedFailureMessage(actual any) (message string) {
 	actualString, expectedString, _ := matcher.formattedPrint(actual)
 	return fmt.Sprintf("Expected\n%s\nnot to match XML of\n%s", actualString, expectedString)
 }
 
-func (matcher *MatchXMLMatcher) formattedPrint(actual interface{}) (actualString, expectedString string, err error) {
+func (matcher *MatchXMLMatcher) formattedPrint(actual any) (actualString, expectedString string, err error) {
 	var ok bool
 	actualString, ok = toString(actual)
 	if !ok {
-		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, stringer, or []byte.  Got actual:\n%s", format.Object(actual, 1))
+		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got actual:\n%s", format.Object(actual, 1))
 	}
 	expectedString, ok = toString(matcher.XMLToMatch)
 	if !ok {
-		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, stringer, or []byte.  Got expected:\n%s", format.Object(matcher.XMLToMatch, 1))
+		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got expected:\n%s", format.Object(matcher.XMLToMatch, 1))
 	}
 	return actualString, expectedString, nil
 }
 
 func parseXmlContent(content string) (*xmlNode, error) {
-	allNodes := []*xmlNode{}
+	// the document is the parent of the root element, so that nothing after the root is taken for a part of it
+	document := &xmlNode{}
+	allNodes := []*xmlNode{document}
 
 	dec := newXmlDecoder(strings.NewReader(content))
 	for {
@@ -74,23 +76,19 @@ func parseXmlContent(content string) (*xmlNode, error) {
 		}
 
 		lastNodeIndex := len(allNodes) - 1
-		var lastNode *xmlNode
-		if len(allNodes) > 0 {
-			lastNode = allNodes[lastNodeIndex]
-		} else {
-			lastNode = &xmlNode{}
+		lastNode := allNodes[lastNodeIndex]
+		if lastNode == document && len(document.Nodes) == 0 {
+			lastNode = &xmlNode{} // whatever precedes the root element is ignored
 		}
 
 		switch tok := tok.(type) {
 		case xml.StartElement:
-			attrs := attributesSlice(tok.Attr)
+			attrs := withNormalizedNamespaceDeclarations(tok.Attr)
 			sort.Sort(attrs)
-			allNodes = append(allNodes, &xmlNode{XMLName: tok.Name, XMLAttr: tok.Attr})
+			allNodes = append(allNodes, &xmlNode{XMLName: tok.Name, XMLAttr: attrs})
 		case xml.EndElement:
-			if len(allNodes) > 1 {
-				allNodes[lastNodeIndex-1].Nodes = append(allNodes[lastNodeIndex-1].Nodes, lastNode)
-				allNodes = allNodes[:lastNodeIndex]
-			}
+			allNodes[lastNodeIndex-1].Nodes = append(allNodes[lastNodeIndex-1].Nodes, lastNode)
+			allNodes = allNodes[:lastNodeIndex]
 		case xml.CharData:
 			lastNode.Content = append(lastNode.Content, tok.Copy()...)
 		case xml.Comment:
@@ -100,13 +98,28 @@ func parseXmlContent(content string) (*xmlNode, error) {
 		}
 	}
 
-	if len(allNodes) == 0 {
+	if len(document.Nodes) == 0 {
 		return nil, errors.New("found no nodes")
 	}
-	firstNode := allNodes[0]
-	trimParentNodesContentSpaces(firstNode)
+	trimParentNodesContentSpaces(document)
 
-	return firstNode, nil
+	return document, nil
+}
+
+// withNormalizedNamespaceDeclarations replaces the name of each xmlns="..." and
+// xmlns:prefix="..." attribute with the same placeholder name, so that only the
+// namespace URIs declared on the element are compared, not the prefixes bound
+// to them.  The decoder has already resolved element and attribute names to
+// namespace URIs, so the prefixes play no other part in the comparison.
+func withNormalizedNamespaceDeclarations(attrs []xml.Attr) attributesSlice {
+	normalized := make(attributesSlice, len(attrs))
+	for i, attr := range attrs {
+		if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
+			attr.Name = xml.Name{Space: "xmlns"}
+		}
+		normalized[i] = attr
+	}
+	return normalized
 }
 
 func newXmlDecoder(reader io.Reader) *xml.Decoder {
